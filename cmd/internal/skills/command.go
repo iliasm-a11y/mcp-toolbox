@@ -176,7 +176,7 @@ func run(cmd *skillsCmd, opts *internal.ToolboxOptions) error {
 		if opts.ConfigFolder != "" {
 			folderName := filepath.Base(opts.ConfigFolder)
 			destFolder := filepath.Join(assetsPath, folderName)
-			if err := copyDir(opts.ConfigFolder, destFolder); err != nil {
+			if err := copyConfigFolder(ctx, opts.ConfigFolder, destFolder); err != nil {
 				return err
 			}
 			jsConfigArgs = append(jsConfigArgs, `"--config-folder"`, fmt.Sprintf(`path.join(__dirname, "..", "assets", %q)`, folderName))
@@ -196,6 +196,16 @@ func run(cmd *skillsCmd, opts *internal.ToolboxOptions) error {
 				return err
 			}
 			jsConfigArgs = append(jsConfigArgs, `"--config"`, fmt.Sprintf(`path.join(__dirname, "..", "assets", %q)`, baseName))
+		} else if len(opts.PrebuiltConfigs) == 0 {
+			// No config flag was set, so the default tools.yaml in the current
+			// directory was loaded. Bundle it like an explicit --config so the
+			// generated scripts do not depend on the directory they are run from.
+			const defaultConfig = "tools.yaml"
+			destPath := filepath.Join(assetsPath, defaultConfig)
+			if err := copyFile(defaultConfig, destPath); err != nil {
+				return err
+			}
+			jsConfigArgs = append(jsConfigArgs, `"--config"`, fmt.Sprintf(`path.join(__dirname, "..", "assets", %q)`, defaultConfig))
 		}
 
 		configArgsStr := strings.Join(jsConfigArgs, ", ")
@@ -349,19 +359,32 @@ func copyFile(src, dst string) error {
 	return os.WriteFile(dst, data, 0644)
 }
 
-func copyDir(src, dst string) error {
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+// copyConfigFolder copies only the files that --config-folder loads (see
+// internal.GetPathsFromConfigFolder), so other files in the folder are not
+// bundled into the skill assets.
+func copyConfigFolder(ctx context.Context, src, dst string) error {
+	paths, err := internal.GetPathsFromConfigFolder(ctx, src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		return err
+	}
+	for _, p := range paths {
+		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
 		}
-		relPath, err := filepath.Rel(src, path)
-		if err != nil {
+		if !filepath.IsLocal(rel) {
+			return fmt.Errorf("config file %q is outside config folder %q", p, src)
+		}
+		destPath := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 			return err
 		}
-		destPath := filepath.Join(dst, relPath)
-		if info.IsDir() {
-			return os.MkdirAll(destPath, 0755)
+		if err := copyFile(p, destPath); err != nil {
+			return err
 		}
-		return copyFile(path, destPath)
-	})
+	}
+	return nil
 }

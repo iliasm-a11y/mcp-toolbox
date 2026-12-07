@@ -680,3 +680,140 @@ func TestGenerateSkill_FlagValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateSkill_DefaultConfigIsBundled(t *testing.T) {
+	tmpDir := t.TempDir()
+	outputDir := filepath.Join(tmpDir, "skills")
+
+	toolsFileContent := `
+sources:
+  my-sqlite:
+    kind: sqlite
+    database: ":memory:"
+tools:
+  hello-sqlite:
+    kind: sqlite-sql
+    source: my-sqlite
+    description: "hello tool"
+    statement: "SELECT 'hello' as greeting"
+`
+	if err := os.WriteFile(filepath.Join(tmpDir, "tools.yaml"), []byte(toolsFileContent), 0644); err != nil {
+		t.Fatalf("failed to write default tools.yaml: %v", err)
+	}
+
+	t.Chdir(tmpDir)
+
+	args := []string{
+		"skills-generate",
+		"--output-dir", outputDir,
+		"--name", "default-skill",
+		"--description", "default skill",
+	}
+
+	got, err := invokeCommand(args)
+	if err != nil {
+		t.Fatalf("command failed: %v\nOutput: %s", err, got)
+	}
+
+	assetPath := filepath.Join(outputDir, "default-skill", "assets", "tools.yaml")
+	if _, err := os.Stat(assetPath); err != nil {
+		t.Fatalf("expected bundled default tools.yaml at %s: %v", assetPath, err)
+	}
+
+	scriptPath := filepath.Join(outputDir, "default-skill", "scripts", "hello-sqlite.js")
+	scriptContent, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatalf("failed to read generated script: %v", err)
+	}
+	wantConfigArg := `"--config", path.join(__dirname, "..", "assets", "tools.yaml")`
+	if !strings.Contains(string(scriptContent), wantConfigArg) {
+		t.Errorf("generated script missing %s\nGot:\n%s", wantConfigArg, string(scriptContent))
+	}
+}
+
+func TestGenerateSkill_ConfigFolderCopiesOnlyConfigFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := filepath.Join(tmpDir, "cfgs")
+	nestedDir := filepath.Join(cfgDir, "nested")
+	outputDir := filepath.Join(tmpDir, "skills")
+
+	if err := os.MkdirAll(nestedDir, 0755); err != nil {
+		t.Fatalf("failed to create config folders: %v", err)
+	}
+
+	fileA := `
+sources:
+  sqlite-a:
+    kind: sqlite
+    database: ":memory:"
+tools:
+  tool-a:
+    kind: sqlite-sql
+    source: sqlite-a
+    description: "tool a"
+    statement: "SELECT 1"
+`
+	fileB := `
+sources:
+  sqlite-b:
+    kind: sqlite
+    database: ":memory:"
+tools:
+  tool-b:
+    kind: sqlite-sql
+    source: sqlite-b
+    description: "tool b"
+    statement: "SELECT 2"
+`
+	fileC := `
+sources:
+  sqlite-c:
+    kind: sqlite
+    database: ":memory:"
+tools:
+  tool-c:
+    kind: sqlite-sql
+    source: sqlite-c
+    description: "tool c"
+    statement: "SELECT 3"
+`
+	writes := map[string]string{
+		filepath.Join(cfgDir, "a.yaml"):    fileA,
+		filepath.Join(cfgDir, "b.yml"):     fileB,
+		filepath.Join(cfgDir, ".env"):      "SECRET=do-not-copy\n",
+		filepath.Join(cfgDir, "notes.txt"): "ignore me\n",
+		filepath.Join(nestedDir, "c.yaml"): fileC,
+	}
+	for p, body := range writes {
+		if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+			t.Fatalf("failed to write %s: %v", p, err)
+		}
+	}
+
+	args := []string{
+		"skills-generate",
+		"--config-folder", cfgDir,
+		"--output-dir", outputDir,
+		"--name", "folder-skill",
+		"--description", "folder skill",
+	}
+
+	got, err := invokeCommand(args)
+	if err != nil {
+		t.Fatalf("command failed: %v\nOutput: %s", err, got)
+	}
+
+	assetsSubdir := filepath.Join(outputDir, "folder-skill", "assets", "cfgs")
+	entries, err := os.ReadDir(assetsSubdir)
+	if err != nil {
+		t.Fatalf("failed to read copied assets dir: %v", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	want := []string{"a.yaml", "b.yml"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("unexpected files copied into assets dir: got %v, want %v", names, want)
+	}
+}
