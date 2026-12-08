@@ -173,10 +173,22 @@ func ParseParams(ps Parameters, data map[string]any, claimsMap map[string]map[st
 	}
 	for i, p := range ps {
 		sourceParamName := p.GetValueFromParam()
-		if sourceParamName == "" || resolved[sourceParamName] == nil {
+		if sourceParamName == "" {
 			continue
 		}
-		newV, err := p.Parse(resolved[sourceParamName])
+		v := resolved[sourceParamName]
+		if v == nil {
+			// Nothing to copy: fall back to the parameter's own default and
+			// required settings, as for any other parameter.
+			v = p.GetDefault()
+			if CheckParamRequired(p.GetRequired(), v) {
+				return nil, util.NewAgentError(fmt.Sprintf("parameter %q is required, but its source parameter %q has no value", p.GetName(), sourceParamName), nil)
+			}
+		}
+		if v == nil {
+			continue
+		}
+		newV, err := p.Parse(v)
 		if err != nil {
 			return nil, util.NewAgentError(fmt.Sprintf("unable to parse value for %q", p.GetName()), err)
 		}
